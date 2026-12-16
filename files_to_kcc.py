@@ -3,8 +3,8 @@ from pathlib import Path
 
 from cbz_to_kcc import DEFAULT_OUTPUT_NAME as KCC_DEFAULT_OUTPUT_NAME
 from cbz_to_kcc import convert_folder_to_mobi
-from files_to_cbz import DEFAULT_OUTPUT_NAME as CBZ_DEFAULT_OUTPUT_NAME
-from files_to_cbz import AuthorName, SeriesName, process_input_folder
+from generate_cbz import DEFAULT_OUTPUT_NAME as CBZ_DEFAULT_OUTPUT_NAME
+from generate_cbz import AuthorName, SeriesName, process_input_folder
 
 
 def main() -> None:
