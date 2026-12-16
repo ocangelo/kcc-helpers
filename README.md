@@ -1,1 +1,159 @@
-# kcc-helpers
+# kcc_helpers
+
+> [!WARNING]
+> **AI-GENERATED CODE DISCLAIMER**
+>
+> **All scripts, documentation, and configurations in this repository were 100% AI-generated** to help organize, tag, package, and batch-convert manga archives for Kindle devices using [Kindle Comic Converter (KCC)](https://github.com/ciromattia/kcc).
+>
+> Please review the code and test on a **copy** of your files before running it on your library—especially when using destructive flags like `--delete-cbz` or `--force`. Provided as-is with no warranty.
+
+---
+
+A lightweight, standard-library-only Python toolkit for turning folders of loose manga chapters, `.zip` files, or `.cbz` files into properly tagged `.cbz` volumes with `ComicInfo.xml` metadata and batch-converting them into Kindle Scribe-ready `.mobi` files via KCC CLI.
+
+## Features
+
+- **Automated `ComicInfo.xml` generation** — injects `<Series>`, `<Title>`, `<Writer>`, and `<Volume>` / `<Number>` tags based on folder naming conventions.
+- **Mixed input support** — extracts nested `.zip` and `.cbz` archives while copying loose image/folder files cleanly into the volume structure.
+- **Incremental & resumable** — automatically skips already-packaged `.cbz` and already-converted `.mobi` files unless `--force` is passed.
+- **Optional cleanup** — delete intermediate `.cbz` files automatically after successful MOBI conversion with `--delete-cbz`.
+- **Progress tracking** — terminal progress bars and step-by-step timestamped logging across extraction, packaging, and conversion.
+
+---
+
+## Repository Structure
+
+| Script | Purpose |
+| :--- | :--- |
+| `files_to_cbz.py` | Extracts `.zip`/`.cbz` archives and copies loose files from valid folders, generates `ComicInfo.xml`, and packages each folder into a `.cbz`. |
+| `cbz_to_kcc.py` | Batch-converts all `.cbz` files in a folder into `.mobi` using the KCC CLI. |
+| `files_to_mobi.py` | End-to-end pipeline that runs `files_to_cbz.py` followed by `cbz_to_kcc.py`. |
+
+> **Note:** Keep all three `.py` files in the same directory so `files_to_mobi.py` can import the other two modules.
+
+---
+
+## Prerequisites
+
+1. **Python 3.10+** (uses union type hints and `Path.is_relative_to`).
+2. **Kindle Comic Converter (KCC) CLI** (`kcc_cli_c2e_*.exe`) installed locally.
+   - By default, `cbz_to_kcc.py` points to:
+     ```python
+     KCC_EXE = r"c:\kcc\kcc_cli_c2e_13.0.4.exe"
+     ```
+   - Update `KCC_EXE` at the top of `cbz_to_kcc.py` if your executable is in a different location or version.
+
+---
+
+## Expected Folder Structure & Metadata Rules
+
+`files_to_cbz.py` scans the **top-level subfolders** of your input directory (ignoring the output directory) using case-insensitive pattern matching:
+
+```text
+Your Manga Folder/
+├── Volume 01/
+│   ├── Chapter 001.cbz
+│   └── Chapter 002.zip
+├── Volume 2/
+│   └── loose_pages/
+│       ├── 001.jpg
+│       └── 002.jpg
+├── Chapters 100-110/
+│   ├── Chapter 100.cbz
+│   └── ...
+├── Chapters/
+│   └── Chapter 111.cbz
+└── Extras/                  <-- Skipped (does not match naming convention)
+```
+
+### `ComicInfo.xml` & Output Naming Rules
+
+| Folder Name Pattern (Case-Insensitive) | Output `.cbz` Filename | `<Volume>` | `<Number>` | `<Title>` |
+| :--- | :--- | :--- | :--- | :--- |
+| `Volume XXX` | `SeriesName - Volume X.cbz` | `X` | *Omitted* | `SeriesName - Volume X` |
+| `Chapter x-y` / `Chapters x-y` | `SeriesName - Chapters x-y.cbz` | *Omitted* | `y` | `SeriesName - Chapters x-y` |
+| `Chapter` / `Chapters` | `SeriesName - Chapters.cbz` | *Omitted* | *Omitted* | `SeriesName - Chapters` |
+| *Anything else* | *Folder skipped* | — | — | — |
+
+---
+
+## Usage
+
+### 1. Full Pipeline (`files_to_mobi.py`)
+
+Runs extraction, XML tagging, `.cbz` packaging, and KCC `.mobi` conversion in one command:
+
+```bash
+python files_to_mobi.py "C:\Manga\Ao Ashi" --SeriesName "Ao Ashi" --AuthorName "Yugo Kobayashi"
+```
+
+With intermediate `.cbz` cleanup and upscaling enabled:
+
+```bash
+python files_to_mobi.py "C:\Manga\Ao Ashi" --SeriesName "Ao Ashi" --AuthorName "Yugo Kobayashi" --delete-cbz --upscale
+```
+
+#### Arguments (`files_to_mobi.py`)
+
+| Flag | Description | Default |
+| :--- | :--- | :--- |
+| `input_folder` | Path to the manga root folder containing `Volume` / `Chapters` subfolders | *(Required)* |
+| `-o`, `--output` | Output folder for intermediate `.cbz` files | `<input_folder>/output` |
+| `--kcc-output` | Output folder for converted `.mobi` files | `<cbz_output>/kindle_scribe_mobis` |
+| `--SeriesName` | Series name written to `ComicInfo.xml` | `"Your Series Name"` |
+| `--AuthorName` | Writer/author name written to `ComicInfo.xml` | `"AuthorName"` |
+| `--upscale` | Enable KCC's `--upscale` flag | Disabled |
+| `--delete-cbz` | Delete each `.cbz` after its `.mobi` is converted (or already exists) | Disabled |
+| `--force` | Overwrite existing `.cbz` and `.mobi` files | Disabled |
+
+---
+
+### 2. Packaging Only (`files_to_cbz.py`)
+
+Creates tagged `.cbz` files without running KCC:
+
+```bash
+python files_to_cbz.py "C:\Manga\Ao Ashi" --SeriesName "Ao Ashi" --AuthorName "Yugo Kobayashi"
+```
+
+#### Arguments (`files_to_cbz.py`)
+
+| Flag | Description | Default |
+| :--- | :--- | :--- |
+| `input_folder` | Path to the manga root folder | *(Required)* |
+| `-o`, `--output` | Output folder for `.cbz` files | `<input_folder>/output` |
+| `--SeriesName` | Series name written to `ComicInfo.xml` | `"Your Series Name"` |
+| `--AuthorName` | Writer/author name written to `ComicInfo.xml` | `"AuthorName"` |
+| `--force` | Overwrite existing `.cbz` files | Disabled |
+
+> **Script Config:** You can also change `FLATTEN_TO_MAIN_FOLDER = True` in `files_to_cbz.py` if you want nested archives extracted directly under the volume folder instead of preserving subfolder nesting.
+
+---
+
+### 3. KCC Conversion Only (`cbz_to_kcc.py`)
+
+Converts an existing folder of `.cbz` files using KCC CLI:
+
+```bash
+python cbz_to_kcc.py "C:\Manga\Ao Ashi\output"
+```
+
+#### Default KCC Settings
+
+By default, `cbz_to_kcc.py` runs KCC with these parameters (tuned for **Kindle Scribe** manga):
+
+```text
+--profile KS --manga-style --splitter 2 --cropping 2 --format MOBI
+```
+
+Edit `KCC_ARGS` in `cbz_to_kcc.py` to change the Kindle profile (e.g., `KPW5`, `KO`) or output format (e.g., `EPUB`, `KFX`).
+
+#### Arguments (`cbz_to_kcc.py`)
+
+| Flag | Description | Default |
+| :--- | :--- | :--- |
+| `input_folder` | Folder containing `.cbz` files | *(Required)* |
+| `-o`, `--output` | Output folder for converted `.mobi` files | `<input_folder>/kindle_scribe_mobis` |
+| `--upscale` | Enable KCC's `--upscale` flag | Disabled |
+| `--delete-cbz` | Delete each `.cbz` after its `.mobi` is converted (or already exists) | Disabled |
+| `--force` | Overwrite existing `.mobi` files | Disabled |
