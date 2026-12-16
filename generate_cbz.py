@@ -16,8 +16,11 @@ DEFAULT_OUTPUT_NAME = "output"
 # Set to False to preserve nested subfolder paths: <output_dir>/<main_folder>/<nested>/<archive_name>/
 FLATTEN_TO_MAIN_FOLDER = False
 SUPPORTED_EXTENSIONS = {".zip", ".cbz"}
+
 VOLUME_PATTERN = re.compile(r"^Volume (\d+)$", re.IGNORECASE)
 CHAPTERS_PATTERN = re.compile(r"^Chapters?(?:\s+(\d+)-(\d+))?$", re.IGNORECASE)
+PREFIXED_VOLUME_PATTERN = re.compile(r"^.+?\s*-\s*Volume\s+(\d+)$", re.IGNORECASE)
+PREFIXED_CHAPTER_PATTERN = re.compile(r"^.+?\s*-\s*Chapter\s+(\d+)$", re.IGNORECASE)
 
 logging.basicConfig(
     level=logging.INFO,
@@ -39,15 +42,14 @@ def safe_extract(archive_path: Path, dest_dir: Path) -> None:
         zf.extractall(resolved_dest)
 
 
-def write_comic_info(
-    dest_dir: Path,
+def build_comic_info_xml(
     series_name: str,
     author_name: str,
     title: str,
     volume_number: int | None = None,
     number: int | None = None,
-) -> None:
-    """Create ComicInfo.xml inside the given top-level output folder."""
+) -> str:
+    """Build ComicInfo.xml content as a string."""
     lines = [
         '<?xml version="1.0"?>',
         "<ComicInfo>",
@@ -62,9 +64,26 @@ def write_comic_info(
         f"  <Writer>{xml_escape(author_name)}</Writer>",
         "</ComicInfo>",
     ])
+    return "\n".join(lines) + "\n"
 
-    comic_info_path = dest_dir / "ComicInfo.xml"
-    comic_info_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+def write_comic_info(
+    dest_dir: Path,
+    series_name: str,
+    author_name: str,
+    title: str,
+    volume_number: int | None = None,
+    number: int | None = None,
+) -> None:
+    """Create ComicInfo.xml inside the given top-level output folder."""
+    xml_content = build_comic_info_xml(
+        series_name=series_name,
+        author_name=author_name,
+        title=title,
+        volume_number=volume_number,
+        number=number,
+    )
+    (dest_dir / "ComicInfo.xml").write_text(xml_content, encoding="utf-8")
 
 
 def sanitize_filename(name: str) -> str:
@@ -94,6 +113,113 @@ def print_progress_bar(current: int, total: int, bar_length: int = 40) -> None:
     percent = fraction * 100
     sys.stdout.write(f"\rProgress: |{bar}| {percent:5.1f}% ({current}/{total})")
     sys.stdout.flush()
+
+
+def parse_cbz_metadata(stem: str, series_name: str) -> tuple[str, int | None, int | None]:
+    """Infer (title, volume_number, number) from an existing .cbz filename stem."""
+    prefixed_vol = PREFIXED_VOLUME_PATTERN.match(stem)
+    if prefixed_vol:
+        vol_num = int(prefixed_vol.group(1))
+        return f"{series_name} - Volume {vol_num}", vol_num, None
+
+    prefixed_chap = PREFIXED_CHAPTER_PATTERN.match(stem)
+    if prefixed_chap:
+        chap_num = int(prefixed_chap.group(1))
+        return f"{series_name} - Chapter {chap_num}", None, chap_num
+
+    vol_match = re.search(r"Volume\s+(\d+)", stem, re.IGNORECASE)
+    if vol_match:
+        vol_num = int(vol_match.group(1))
+        return f"{series_name} - Volume {vol_num}", vol_num, None
+
+    chap_range_match = re.search(r"Chapters?\s+(\d+)-(\d+)", stem, re.IGNORECASE)
+    if chap_range_match:
+        x_val, y_val = chap_range_match.group(1), chap_range_match.group(2)
+        return f"{series_name} - Chapters {x_val}-{y_val}", None, int(y_val)
+
+    if re.search(r"Chapters?\b", stem, re.IGNORECASE):
+        return f"{series_name} - Chapters", None, None
+
+    return stem, None, None
+
+
+def tag_existing_cbz_files(
+    input_dir: Path,
+    output_dir: Path | None = None,
+    series_name: str = SeriesName,
+    author_name: str = AuthorName,
+    force: bool = False,
+) -> Path:
+    """Inject ComicInfo.xml into existing .cbz files in input_dir and save to output_dir."""
+    if not input_dir.is_dir():
+        logging.error("Input path is not a valid directory: %s", input_dir)
+        sys.exit(1)
+
+    if output_dir is None:
+        output_dir = input_dir / DEFAULT_OUTPUT_NAME
+
+    output_dir.mkdir(parents=True, exist_ok=True)
+    logging.info("Output folder ready: %s", output_dir.resolve())
+
+    cbz_files = sorted(
+        p for p in input_dir.iterdir()
+        if p.is_file() and p.suffix.lower() == ".cbz"
+    )
+
+    if not cbz_files:
+        logging.warning("No .cbz files found in '%s'.", input_dir.resolve())
+        return output_dir
+
+    total = len(cbz_files)
+    logging.info("Found %d existing .cbz file(s) to tag.", total)
+    print_progress_bar(0, total)
+
+    tagged = 0
+    skipped = 0
+    failed = 0
+
+    for idx, cbz_path in enumerate(cbz_files, start=1):
+        dest_cbz = output_dir / cbz_path.name
+        if not force and dest_cbz.exists():
+            skipped += 1
+            logging.info("Skipping '%s' (already exists in output).", cbz_path.name)
+            print_progress_bar(idx, total)
+            continue
+
+        title, volume_number, number = parse_cbz_metadata(cbz_path.stem, series_name)
+        xml_content = build_comic_info_xml(
+            series_name=series_name,
+            author_name=author_name,
+            title=title,
+            volume_number=volume_number,
+            number=number,
+        )
+
+        temp_zip = dest_cbz.with_suffix(".zip")
+        try:
+            with zipfile.ZipFile(cbz_path, "r") as zin, zipfile.ZipFile(temp_zip, "w") as zout:
+                for item in zin.infolist():
+                    if item.filename.lower() == "comicinfo.xml":
+                        continue
+                    zout.writestr(item, zin.read(item.filename))
+                zout.writestr("ComicInfo.xml", xml_content.encode("utf-8"))
+
+            if dest_cbz.exists():
+                dest_cbz.unlink()
+            temp_zip.rename(dest_cbz)
+            tagged += 1
+            logging.info("Tagged '%s' (Title='%s')", dest_cbz.name, title)
+        except (zipfile.BadZipFile, OSError) as exc:
+            failed += 1
+            logging.warning("Failed to tag '%s': %s", cbz_path.name, exc)
+            if temp_zip.exists():
+                temp_zip.unlink()
+
+        print_progress_bar(idx, total)
+
+    print()  # Newline after progress bar
+    logging.info("Done! Tagged: %d | Skipped: %d | Failed: %d", tagged, skipped, failed)
+    return output_dir
 
 
 def process_input_folder(
@@ -130,12 +256,22 @@ def process_input_folder(
 
     for folder in all_subfolders:
         vol_match = VOLUME_PATTERN.match(folder.name)
+        prefixed_vol_match = PREFIXED_VOLUME_PATTERN.match(folder.name)
+        prefixed_chap_match = PREFIXED_CHAPTER_PATTERN.match(folder.name)
         chap_match = CHAPTERS_PATTERN.match(folder.name)
 
         if vol_match:
             vol_num = int(vol_match.group(1))
             title = f"{series_name} - Volume {vol_num}"
             valid_folders.append((folder, title, vol_num, None))
+        elif prefixed_vol_match:
+            vol_num = int(prefixed_vol_match.group(1))
+            title = f"{series_name} - Volume {vol_num}"
+            valid_folders.append((folder, title, vol_num, None))
+        elif prefixed_chap_match:
+            chap_num = int(prefixed_chap_match.group(1))
+            title = f"{series_name} - Chapter {chap_num}"
+            valid_folders.append((folder, title, None, chap_num))
         elif chap_match:
             x_val, y_val = chap_match.group(1), chap_match.group(2)
             if x_val is not None and y_val is not None:
@@ -148,7 +284,7 @@ def process_input_folder(
         else:
             skipped_folders.append(folder.name)
             logging.warning(
-                "Skipping folder '%s' (expected 'Volume XXX', 'Chapter(s)', or 'Chapter(s) x-y').",
+                "Skipping folder '%s' (expected 'Volume XXX', 'Chapter(s)', 'Chapter(s) x-y', '<name> - Volume X', or '<name> - Chapter X').",
                 folder.name,
             )
 
@@ -273,7 +409,10 @@ def process_input_folder(
         logging.warning("Encountered %d error(s) during extraction/copying.", failed_count)
 
     if skipped_folders:
-        print("\nSkipped folders (invalid naming convention — expected 'Volume XXX', 'Chapter(s)', or 'Chapter(s) x-y'):")
+        print(
+            "\nSkipped folders (invalid naming convention — expected 'Volume XXX', 'Chapter(s)', "
+            "'Chapter(s) x-y', '<name> - Volume X', or '<name> - Chapter X'):"
+        )
         for name in skipped_folders:
             print(f"  - {name}")
     else:
@@ -284,7 +423,7 @@ def process_input_folder(
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(
-        description="Extract .zip/.cbz files and copy loose files from 'Volume XXX' or 'Chapter(s)' folders, generate ComicInfo.xml, and package as .cbz."
+        description="Package 'Volume XXX' / 'Chapter(s)' folders into .cbz with ComicInfo.xml, or tag existing .cbz files."
     )
     parser.add_argument("input_folder", type=Path, help="Path to the input folder")
     parser.add_argument(
@@ -311,12 +450,26 @@ if __name__ == "__main__":
         action="store_true",
         help="Overwrite existing .cbz files in the output folder",
     )
+    parser.add_argument(
+        "--tag-existing",
+        action="store_true",
+        help="Instead of packaging folders, add ComicInfo.xml to existing .cbz files in input_folder",
+    )
     args = parser.parse_args()
 
-    process_input_folder(
-        input_dir=args.input_folder,
-        output_dir=args.output_dir,
-        series_name=args.SeriesName,
-        author_name=args.AuthorName,
-        force=args.force,
-    )
+    if args.tag_existing:
+        tag_existing_cbz_files(
+            input_dir=args.input_folder,
+            output_dir=args.output_dir,
+            series_name=args.SeriesName,
+            author_name=args.AuthorName,
+            force=args.force,
+        )
+    else:
+        process_input_folder(
+            input_dir=args.input_folder,
+            output_dir=args.output_dir,
+            series_name=args.SeriesName,
+            author_name=args.AuthorName,
+            force=args.force,
+        )
