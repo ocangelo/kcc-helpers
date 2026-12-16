@@ -197,12 +197,25 @@ def tag_existing_cbz_files(
 
         temp_zip = dest_cbz.with_suffix(".zip")
         try:
-            with zipfile.ZipFile(cbz_path, "r") as zin, zipfile.ZipFile(temp_zip, "w") as zout:
-                for item in zin.infolist():
-                    if item.filename.lower() == "comicinfo.xml":
-                        continue
-                    zout.writestr(item, zin.read(item.filename))
-                zout.writestr("ComicInfo.xml", xml_content.encode("utf-8"))
+            with zipfile.ZipFile(cbz_path, "r") as zin:
+                has_comic_info = any(
+                    item.filename.lower() == "comicinfo.xml" for item in zin.infolist()
+                )
+                if has_comic_info and not force:
+                    skipped += 1
+                    logging.info(
+                        "Skipping '%s' (already contains ComicInfo.xml; use --force to overwrite).",
+                        cbz_path.name,
+                    )
+                    print_progress_bar(idx, total)
+                    continue
+
+                with zipfile.ZipFile(temp_zip, "w") as zout:
+                    for item in zin.infolist():
+                        if item.filename.lower() == "comicinfo.xml":
+                            continue
+                        zout.writestr(item, zin.read(item.filename))
+                    zout.writestr("ComicInfo.xml", xml_content.encode("utf-8"))
 
             if dest_cbz.exists():
                 dest_cbz.unlink()
